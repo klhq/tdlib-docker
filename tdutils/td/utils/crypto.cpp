@@ -946,7 +946,7 @@ void md5(Slice input, MutableSlice output) {
 
 static void pbkdf2_impl(Slice password, Slice salt, int iteration_count, MutableSlice dest, const EVP_MD *evp_md) {
   CHECK(evp_md != nullptr);
-  int hash_size = EVP_MD_size(evp_md);
+  auto hash_size = EVP_MD_size(evp_md);
   CHECK(dest.size() == static_cast<size_t>(hash_size));
   CHECK(iteration_count > 0);
 #if OPENSSL_VERSION_NUMBER < 0x10000000L
@@ -955,7 +955,7 @@ static void pbkdf2_impl(Slice password, Slice salt, int iteration_count, Mutable
   unsigned char counter[4] = {0, 0, 0, 1};
   auto password_len = narrow_cast<int>(password.size());
   HMAC_Init_ex(&ctx, password.data(), password_len, evp_md, nullptr);
-  HMAC_Update(&ctx, salt.ubegin(), narrow_cast<int>(salt.size()));
+  HMAC_Update(&ctx, salt.ubegin(), salt.size());
   HMAC_Update(&ctx, counter, 4);
   HMAC_Final(&ctx, dest.ubegin(), nullptr);
   HMAC_CTX_cleanup(&ctx);
@@ -1017,8 +1017,8 @@ static void hmac_impl_sha512(Slice key, Slice message, MutableSlice dest) {
 #else
 static void hmac_impl(const EVP_MD *evp_md, Slice key, Slice message, MutableSlice dest) {
   unsigned int len = 0;
-  auto result = HMAC(evp_md, key.ubegin(), narrow_cast<int>(key.size()), message.ubegin(),
-                     narrow_cast<int>(message.size()), dest.ubegin(), &len);
+  auto result =
+      HMAC(evp_md, key.ubegin(), narrow_cast<int>(key.size()), message.ubegin(), message.size(), dest.ubegin(), &len);
   CHECK(result == dest.ubegin());
   CHECK(len == dest.size());
 }
@@ -1059,13 +1059,13 @@ Result<BufferSlice> rsa_encrypt_pkcs1_oaep(Slice public_key, Slice data) {
 
   EVP_PKEY *pkey = PEM_read_bio_PUBKEY(mem_bio, nullptr, nullptr, nullptr);
   if (!pkey) {
-    return Status::Error("Cannot read public key");
+    return Status::OpensslError("Cannot read public key");
   }
   SCOPE_EXIT {
     EVP_PKEY_free(pkey);
   };
   if (get_evp_pkey_type(pkey) != EVP_PKEY_RSA) {
-    return Status::Error("Wrong key type, expected RSA");
+    return Status::OpensslError("Wrong key type, expected RSA");
   }
 
 #if OPENSSL_VERSION_NUMBER < 0x10000000L
@@ -1077,27 +1077,27 @@ Result<BufferSlice> rsa_encrypt_pkcs1_oaep(Slice public_key, Slice data) {
 #else
   EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new(pkey, nullptr);
   if (!ctx) {
-    return Status::Error("Cannot create EVP_PKEY_CTX");
+    return Status::OpensslError("Cannot create EVP_PKEY_CTX");
   }
   SCOPE_EXIT {
     EVP_PKEY_CTX_free(ctx);
   };
 
   if (EVP_PKEY_encrypt_init(ctx) <= 0) {
-    return Status::Error("Cannot init EVP_PKEY_CTX");
+    return Status::OpensslError("Cannot init EVP_PKEY_CTX");
   }
   if (EVP_PKEY_CTX_set_rsa_padding(ctx, RSA_PKCS1_OAEP_PADDING) <= 0) {
-    return Status::Error("Cannot set RSA_PKCS1_OAEP padding in EVP_PKEY_CTX");
+    return Status::OpensslError("Cannot set RSA_PKCS1_OAEP padding in EVP_PKEY_CTX");
   }
 
   size_t outlen;
   if (EVP_PKEY_encrypt(ctx, nullptr, &outlen, data.ubegin(), data.size()) <= 0) {
-    return Status::Error("Cannot calculate encrypted length");
+    return Status::OpensslError("Cannot calculate encrypted length");
   }
   BufferSlice res(outlen);
   if (EVP_PKEY_encrypt(ctx, res.as_mutable_slice().ubegin(), &outlen, data.ubegin(), data.size()) <= 0) {
 #endif
-    return Status::Error("Cannot encrypt");
+    return Status::OpensslError("Cannot encrypt");
   }
   return std::move(res);
 }
@@ -1111,50 +1111,50 @@ Result<BufferSlice> rsa_decrypt_pkcs1_oaep(Slice private_key, Slice data) {
 
   EVP_PKEY *pkey = PEM_read_bio_PrivateKey(mem_bio, nullptr, nullptr, nullptr);
   if (!pkey) {
-    return Status::Error("Cannot read private key");
+    return Status::OpensslError("Cannot read private key");
   }
   SCOPE_EXIT {
     EVP_PKEY_free(pkey);
   };
   if (get_evp_pkey_type(pkey) != EVP_PKEY_RSA) {
-    return Status::Error("Wrong key type, expected RSA");
+    return Status::OpensslError("Wrong key type, expected RSA");
   }
 
 #if OPENSSL_VERSION_NUMBER < 0x10000000L
   RSA *rsa = pkey->pkey.rsa;
   size_t outlen = RSA_size(rsa);
   BufferSlice res(outlen);
-  auto inlen = RSA_private_decrypt(narrow_cast<int>(data.size()), const_cast<unsigned char *>(data.ubegin()),
-                                   res.as_mutable_slice().ubegin(), rsa, RSA_PKCS1_OAEP_PADDING);
-  if (inlen == -1) {
-    return Status::Error("Cannot decrypt");
+  auto outlen = RSA_private_decrypt(narrow_cast<int>(data.size()), const_cast<unsigned char *>(data.ubegin()),
+                                    res.as_mutable_slice().ubegin(), rsa, RSA_PKCS1_OAEP_PADDING);
+  if (outlen == -1) {
+    return Status::OpensslError("Cannot decrypt");
   }
-  res.truncate(inlen);
 #else
   EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new(pkey, nullptr);
   if (!ctx) {
-    return Status::Error("Cannot create EVP_PKEY_CTX");
+    return Status::OpensslError("Cannot create EVP_PKEY_CTX");
   }
   SCOPE_EXIT {
     EVP_PKEY_CTX_free(ctx);
   };
 
   if (EVP_PKEY_decrypt_init(ctx) <= 0) {
-    return Status::Error("Cannot init EVP_PKEY_CTX");
+    return Status::OpensslError("Cannot init EVP_PKEY_CTX");
   }
   if (EVP_PKEY_CTX_set_rsa_padding(ctx, RSA_PKCS1_OAEP_PADDING) <= 0) {
-    return Status::Error("Cannot set RSA_PKCS1_OAEP padding in EVP_PKEY_CTX");
+    return Status::OpensslError("Cannot set RSA_PKCS1_OAEP padding in EVP_PKEY_CTX");
   }
 
   size_t outlen;
   if (EVP_PKEY_decrypt(ctx, nullptr, &outlen, data.ubegin(), data.size()) <= 0) {
-    return Status::Error("Cannot calculate decrypted length");
+    return Status::OpensslError("Cannot calculate decrypted length");
   }
   BufferSlice res(outlen);
   if (EVP_PKEY_decrypt(ctx, res.as_mutable_slice().ubegin(), &outlen, data.ubegin(), data.size()) <= 0) {
-    return Status::Error("Cannot decrypt");
+    return Status::OpensslError("Cannot decrypt");
   }
 #endif
+  res.truncate(outlen);
   return std::move(res);
 }
 
@@ -1210,7 +1210,7 @@ Status create_openssl_error(int code, Slice message) {
   StringBuilder sb(result.as_slice());
 
   sb << message;
-  while (unsigned long error_code = ERR_get_error()) {
+  while (auto error_code = ERR_get_error()) {
     char error_buf[1024];
     ERR_error_string_n(error_code, error_buf, sizeof(error_buf));
     Slice error(error_buf, std::strlen(error_buf));
@@ -1222,9 +1222,12 @@ Status create_openssl_error(int code, Slice message) {
 }
 
 void clear_openssl_errors(Slice source) {
-  if (ERR_peek_error() != 0) {
+  auto last_error = ERR_peek_last_error();
+  if (last_error != 0) {
+    // OpenSSL 1.1 leaves this error if the default configuration file exists, but can't be opened
+    bool is_expected = ERR_GET_LIB(last_error) == ERR_LIB_CONF && ERR_GET_REASON(last_error) == ERR_R_SYS_LIB;
     auto error = create_openssl_error(0, "Unprocessed OPENSSL_ERROR");
-    if (!ends_with(error.message(), ":def_load:system lib}")) {
+    if (!is_expected) {
       LOG(ERROR) << source << ": " << error;
     }
   }
